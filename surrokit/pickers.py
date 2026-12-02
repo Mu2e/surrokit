@@ -297,8 +297,11 @@ def _hybrid(model, X, Y, bounds, q: int, seed: int, pending=None,
 def ask(problem: Problem, X, Y, q: int = 5, picker: str = "hybrid",
         seed: int = 0, pending=None,
         min_spacing: float = DEFAULT_MIN_SPACING, pool: int = DEFAULT_POOL,
-        hv_frac: float = DEFAULT_HV_FRAC) -> list:
+        hv_frac: float = DEFAULT_HV_FRAC, Ysigma=None) -> list:
     """STATELESS batch proposal: fits the GP internally on every call.
+
+    Ysigma: optional per-row ABSOLUTE sigmas, as for fit(); ignored below
+    2 rows (Sobol cold start).
 
     seed is used verbatim in every RNG stream. n < 2 rows -> Sobol cold
     start (never an error). int_dims are rounded in the returned lists.
@@ -331,7 +334,7 @@ def ask(problem: Problem, X, Y, q: int = 5, picker: str = "hybrid",
     if picker == "constrained_max" and problem.constraint is None:
         raise ValueError("constrained_max requires problem.constraint")
     # All shape/constraint validation lives in fit().
-    model = fit(problem, Xt, Yt)
+    model = fit(problem, Xt, Yt, Ysigma=Ysigma)
     if picker == "qlnei":
         cands = _qlnei(model, Xt, bounds, q=q, seed=seed, pending=pend)
     elif picker == "constrained_max":
