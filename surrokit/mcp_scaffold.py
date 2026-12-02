@@ -35,7 +35,10 @@ class Adapter(Protocol):
     if it does, the server's suggest tool delegates to it -- the
     adapter's own pick path, vocabulary, and seed derivation replace the
     generic stateless ask() (use this when picks must match what the
-    client's production loop would submit)."""
+    client's production loop would submit). It MAY also provide
+    sigmas(name) -> list[list] | None: one ABSOLUTE sigma per row and
+    output axis for the rows history(name) returns (as fit's Ysigma);
+    every fit the server makes then uses them."""
     def problems(self) -> dict[str, Problem]: ...
     def history(self, name: str) -> tuple[list, list, dict]: ...
 
@@ -61,13 +64,17 @@ def make_server(adapter: Adapter, name: str = "surrokit",
         X, Y, meta = adapter.history(pname)
         return problems[pname], X, Y, meta
 
+    def _sigmas(pname: str):
+        """The adapter's per-row sigmas, or None when it serves none."""
+        return adapter.sigmas(pname) if hasattr(adapter, "sigmas") else None
+
     def _fitted(pname: str, refresh: bool = False):
         problem, X, Y, meta = _resolve(pname)
         n = len(X)
         c = cache.get(pname)
         if c is not None and c[1] == n and not refresh:
             return c[0], n, meta
-        model = fit(problem, X, Y)
+        model = fit(problem, X, Y, Ysigma=_sigmas(pname))
         cache[pname] = (model, n)
         return model, n, meta
 
@@ -123,7 +130,7 @@ def make_server(adapter: Adapter, name: str = "surrokit",
             prob, X, Y, _ = _resolve(problem)
             return ask(prob, X, Y, q=q, picker=picker, seed=seed,
                        pending=pending, min_spacing=min_spacing,
-                       hv_frac=hv_frac)
+                       hv_frac=hv_frac, Ysigma=_sigmas(problem))
 
     @server.tool(structured_output=True)
     def stats(problem: str) -> dict[str, Any]:

@@ -76,7 +76,10 @@ while holding beam-flash damage under the deployed target's budget.
   axis, feasible when `mean - k_sigma*sigma >= min`. Honored ONLY by the
   `constrained_max` picker; `fit`, `predict`, and the other pickers ignore
   it. A GP-belief margin, not a measured one -- picks can still land over.
-- `fit(problem, X, Y) -> model`; `predict(model, X) -> (mean, sigma)`.
+- `fit(problem, X, Y, Ysigma=None) -> model`; `predict(model, X) -> (mean, sigma)`.
+  `Ysigma` (optional, the shape of `Y`, every entry finite and > 0) is
+  one ABSOLUTE sigma per row and output axis: it replaces `noise`'s
+  broadcast, so a point measured more precisely counts for more.
   `fit` fits the GP hyperparameters from 5 starts (botorch's
   `pick_best_of_all_attempts`): the default start, then 4 drawn from the
   hyperparameter priors; the best MAP objective wins. The draws use a
@@ -86,7 +89,7 @@ while holding beam-flash damage under the deployed target's budget.
   input's box spans 1): a lengthscale well above 1 means the GP treats
   that output as flat along that input.
 - `ask(problem, X, Y, q=5, picker="hybrid", seed=0, pending=None,
-  min_spacing=0.10, pool=16384, hv_frac=0.6) -> list[list]` —
+  min_spacing=0.10, pool=16384, hv_frac=0.6, Ysigma=None) -> list[list]` —
   **stateless**: refits per call. Pickers: `qnehvi | qlnei | qnparego |
   hybrid | constrained_max`. `seed` is used verbatim in every RNG stream
   (derive per-round seeds on your side). Fewer than 2 rows falls back to
@@ -199,8 +202,11 @@ and `constrained` (a `Constraint` is attached -- meaningful only under
 If your adapter also defines `suggest(name, q, picker, round_idx,
 pending)`, the suggest tool delegates to it instead of the generic
 stateless `ask` -- use this when MCP picks must match your production
-loop's vocabulary, history policy, and seed derivation exactly. The
-returned server runs any transport the `mcp` SDK supports:
+loop's vocabulary, history policy, and seed derivation exactly. If it
+defines `sigmas(name)`, returning one sigma per row and output axis for
+the rows `history(name)` returns (or None), every fit the server makes
+(behind `predict`, `refit` and the generic `suggest`) uses them as
+`Ysigma`. The returned server runs any transport the `mcp` SDK supports:
 `server.run("stdio")` or `server.run("streamable-http")` for a visible
 process with a URL.
 

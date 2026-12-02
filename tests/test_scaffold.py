@@ -142,3 +142,55 @@ class TestScaffoldFitCacheStaleness(unittest.TestCase):
         after = self._predict()
         self.assertNotEqual(after, before)
         self.assertAlmostEqual(after[0][0], before[0][0] + 1.0, places=2)
+
+
+class SigmaAdapter(DictAdapter):
+    """DictAdapter that also serves per-row sigmas, one row much noisier."""
+    def sigmas(self, name):
+        X, _ = self._h[name]
+        sig = [[0.01, 0.01] for _ in X]
+        sig[3] = [0.5, 0.01]
+        return sig
+
+
+@unittest.skipUnless(HAVE_MCP, "mcp SDK not installed")
+class TestScaffoldRowSigmas(unittest.TestCase):
+    def _recorded(self, adapter, tool, args):
+        from unittest import mock
+
+        from surrokit import mcp_scaffold
+        seen = {}
+        real_fit, real_ask = mcp_scaffold.fit, mcp_scaffold.ask
+
+        def fit(problem, X, Y, Ysigma=None):
+            seen["fit"] = Ysigma
+            return real_fit(problem, X, Y, Ysigma=Ysigma)
+
+        def ask(problem, X, Y, **kw):
+            seen["ask"] = kw.get("Ysigma")
+            return real_ask(problem, X, Y, **kw)
+
+        with mock.patch.object(mcp_scaffold, "fit", fit), \
+                mock.patch.object(mcp_scaffold, "ask", ask):
+            server = mcp_scaffold.make_server(adapter)
+            asyncio.run(server.call_tool(tool, args))
+        return seen
+
+    def test_adapter_sigmas_reach_the_fit(self):
+        adapter = SigmaAdapter()
+        seen = self._recorded(adapter, "predict",
+                              {"problem": "toy", "points": [[0.5, 5.0]]})
+        self.assertEqual(seen["fit"], adapter.sigmas("toy"))
+        seen = self._recorded(adapter, "refit", {"problem": "toy"})
+        self.assertEqual(seen["fit"], adapter.sigmas("toy"))
+        seen = self._recorded(adapter, "suggest",
+                              {"problem": "toy", "q": 2, "picker": "qlnei"})
+        self.assertEqual(seen["ask"], adapter.sigmas("toy"))
+
+    def test_adapter_without_sigmas_fits_as_before(self):
+        seen = self._recorded(DictAdapter(), "predict",
+                              {"problem": "toy", "points": [[0.5, 5.0]]})
+        self.assertIsNone(seen["fit"])
+        seen = self._recorded(DictAdapter(), "suggest",
+                              {"problem": "toy", "q": 2, "picker": "qlnei"})
+        self.assertIsNone(seen["ask"])
