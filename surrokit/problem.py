@@ -37,8 +37,9 @@ class Constraint:
 @dataclass(frozen=True)
 class Problem:
     """Search-space declaration: box bounds, integer dims, per-axis noise
-    sigma (ABSOLUTE, in the client's Y-space; None = free MLL noise),
-    optional budget Constraint (required by the constrained_max picker).
+    sigma (ABSOLUTE, in the client's Y-space; None = free MLL noise;
+    fit/ask's Ysigma replaces it with one sigma per row), optional budget
+    Constraint (required by the constrained_max picker).
 
     features: optional function of the knobs whose outputs the GP gets as
     extra inputs -- quantities the client knows the response depends on,

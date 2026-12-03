@@ -127,3 +127,50 @@ class TestMultiStartFit(unittest.TestCase):
         self.assertEqual(len(line), 1, cm.output)
         for token in ("out0 x0=", "out1 x0=", "x3=", "f0="):  # 4 knobs + 1 feature
             self.assertIn(token, line[0])
+
+
+class TestRowSigma(unittest.TestCase):
+    """Ysigma: one ABSOLUTE sigma per row and output, replacing the
+    broadcast problem.noise."""
+
+    def test_train_yvar_is_ysigma_squared_row_by_row(self):
+        X, Y = history(6)
+        sig = [[0.01 * (i + 1), 0.02] for i in range(6)]
+        model = fit(PROB, X, Y, Ysigma=sig)
+        got = model.likelihood.noise.detach()          # standardized, (m, n)
+        stdvs = model.outcome_transform.stdvs.detach().reshape(-1, 1)
+        want = torch.tensor(sig, dtype=torch.float64).T ** 2
+        self.assertTrue(torch.allclose(got * stdvs ** 2, want, rtol=1e-9))
+
+    def test_broadcast_ysigma_equals_problem_noise(self):
+        X, Y = history(8)
+        torch.manual_seed(0)
+        a = fit(PROB, X, Y)
+        torch.manual_seed(0)
+        b = fit(PROB, X, Y, Ysigma=[[0.01, 0.01]] * 8)
+        ma, _ = predict(a, X)
+        mb, _ = predict(b, X)
+        self.assertTrue((ma == mb).all())
+
+    def test_a_noisy_row_pulls_the_mean_less(self):
+        X, Y = history(8)
+        Y = [list(r) for r in Y]
+        Y[3][0] += 1.0                                  # an outlier at row 3
+        flat = [[0.05, 0.05]] * 8
+        noisy = [list(r) for r in flat]
+        noisy[3][0] = 0.5
+        m_flat, _ = predict(fit(PROB, X, Y, Ysigma=flat), [X[3]])
+        m_noisy, _ = predict(fit(PROB, X, Y, Ysigma=noisy), [X[3]])
+        truth = Y[3][0] - 1.0
+        self.assertLess(abs(m_noisy[0][0] - truth), abs(m_flat[0][0] - truth))
+
+    def test_bad_ysigma_raises(self):
+        X, Y = history(6)
+        ok = [[0.01, 0.01]] * 5
+        for bad in ([[0.01, 0.01]] * 5, [[0.01]] * 6,
+                    [[0.01, 0.0]] + ok, [[0.01, float("nan")]] + ok,
+                    [[0.01, float("inf")]] + ok, [[0.01, -0.1]] + ok,
+                    # finite and > 0, but the variance is not
+                    [[0.01, 1e155]] + ok, [[0.01, 1e-170]] + ok):
+            with self.assertRaisesRegex(ValueError, "Ysigma"):
+                fit(PROB, X, Y, Ysigma=bad)
