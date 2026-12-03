@@ -169,6 +169,8 @@ class TestRowSigma(unittest.TestCase):
         ok = [[0.01, 0.01]] * 5
         for bad in ([[0.01, 0.01]] * 5, [[0.01]] * 6,
                     [[0.01, 0.0]] + ok, [[0.01, float("nan")]] + ok,
-                    [[0.01, float("inf")]] + ok, [[0.01, -0.1]] + ok):
+                    [[0.01, float("inf")]] + ok, [[0.01, -0.1]] + ok,
+                    # finite and > 0, but the variance is not
+                    [[0.01, 1e155]] + ok, [[0.01, 1e-170]] + ok):
             with self.assertRaisesRegex(ValueError, "Ysigma"):
                 fit(PROB, X, Y, Ysigma=bad)

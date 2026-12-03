@@ -145,12 +145,17 @@ class TestScaffoldFitCacheStaleness(unittest.TestCase):
 
 
 class SigmaAdapter(DictAdapter):
-    """DictAdapter that also serves per-row sigmas, one row much noisier."""
-    def sigmas(self, name):
-        X, _ = self._h[name]
-        sig = [[0.01, 0.01] for _ in X]
-        sig[3] = [0.5, 0.01]
-        return sig
+    """Serves per-row sigmas as history()'s fourth item. Every read is a
+    new same-size snapshot: Y and the sigmas both carry the read count,
+    so a fit that mixed two reads would show."""
+    reads = 0
+
+    def history(self, name):
+        X, Y, meta = super().history(name)
+        self.reads += 1
+        k = self.reads
+        return (X, [[y + k for y in row] for row in Y], meta,
+                [[0.01 * k, 0.01] for _ in X])
 
 
 @unittest.skipUnless(HAVE_MCP, "mcp SDK not installed")
@@ -163,11 +168,11 @@ class TestScaffoldRowSigmas(unittest.TestCase):
         real_fit, real_ask = mcp_scaffold.fit, mcp_scaffold.ask
 
         def fit(problem, X, Y, Ysigma=None):
-            seen["fit"] = Ysigma
+            seen["fit"] = (Y, Ysigma)
             return real_fit(problem, X, Y, Ysigma=Ysigma)
 
         def ask(problem, X, Y, **kw):
-            seen["ask"] = kw.get("Ysigma")
+            seen["ask"] = (Y, kw.get("Ysigma"))
             return real_ask(problem, X, Y, **kw)
 
         with mock.patch.object(mcp_scaffold, "fit", fit), \
@@ -176,21 +181,29 @@ class TestScaffoldRowSigmas(unittest.TestCase):
             asyncio.run(server.call_tool(tool, args))
         return seen
 
-    def test_adapter_sigmas_reach_the_fit(self):
-        adapter = SigmaAdapter()
-        seen = self._recorded(adapter, "predict",
-                              {"problem": "toy", "points": [[0.5, 5.0]]})
-        self.assertEqual(seen["fit"], adapter.sigmas("toy"))
-        seen = self._recorded(adapter, "refit", {"problem": "toy"})
-        self.assertEqual(seen["fit"], adapter.sigmas("toy"))
-        seen = self._recorded(adapter, "suggest",
-                              {"problem": "toy", "q": 2, "picker": "qlnei"})
-        self.assertEqual(seen["ask"], adapter.sigmas("toy"))
+    def test_sigmas_come_from_the_same_read_as_the_rows(self):
+        Y0 = history(10)[1]
+        for tool, key, args in (
+                ("predict", "fit", {"problem": "toy", "points": [[0.5, 5.0]]}),
+                ("refit", "fit", {"problem": "toy"}),
+                ("suggest", "ask", {"problem": "toy", "q": 2,
+                                    "picker": "qlnei"})):
+            with self.subTest(tool=tool):
+                Y, sig = self._recorded(SigmaAdapter(), tool, args)[key]
+                k = round(Y[0][0] - Y0[0][0])           # the read fit got
+                self.assertGreaterEqual(k, 1)
+                self.assertEqual(sig, [[0.01 * k, 0.01]] * 10)
 
     def test_adapter_without_sigmas_fits_as_before(self):
         seen = self._recorded(DictAdapter(), "predict",
                               {"problem": "toy", "points": [[0.5, 5.0]]})
-        self.assertIsNone(seen["fit"])
+        self.assertIsNone(seen["fit"][1])
         seen = self._recorded(DictAdapter(), "suggest",
                               {"problem": "toy", "q": 2, "picker": "qlnei"})
-        self.assertIsNone(seen["ask"])
+        self.assertIsNone(seen["ask"][1])
+
+    def test_list_problems_takes_a_four_item_history(self):
+        from surrokit.mcp_scaffold import make_server
+        out = asyncio.run(make_server(SigmaAdapter()).call_tool(
+            "list_problems", {})).structured_content
+        self.assertEqual(out["toy"]["n_rows"], 10)

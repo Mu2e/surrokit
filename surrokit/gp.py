@@ -67,10 +67,12 @@ def fit(problem: Problem, X, Y, Ysigma=None):
         if St.shape != Yt.shape:
             raise ValueError(f"Ysigma has shape {tuple(St.shape)} but Y has "
                              f"{tuple(Yt.shape)}: one sigma per row and axis")
-        bad = ~(torch.isfinite(St) & (St > 0))
+        var = St ** 2    # what the fit uses: 1e155 squares to inf
+        bad = ~((St > 0) & torch.isfinite(var) & (var > 0))
         if bad.any():
-            raise ValueError("Ysigma must be finite and > 0 everywhere; (row, "
-                             f"axis) {torch.nonzero(bad)[:5].tolist()} are not")
+            raise ValueError("Ysigma must be finite and > 0 everywhere, and "
+                             "so must its square; (row, axis) "
+                             f"{torch.nonzero(bad)[:5].tolist()} are not")
     if Xt.shape[0] < 2:
         raise NotEnoughData(f"{Xt.shape[0]} history rows; need >= 2 to fit")
     return _fit_model(Xt, Yt, bounds_tensor(problem), problem.noise,

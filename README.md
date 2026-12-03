@@ -79,7 +79,10 @@ while holding beam-flash damage under the deployed target's budget.
 - `fit(problem, X, Y, Ysigma=None) -> model`; `predict(model, X) -> (mean, sigma)`.
   `Ysigma` (optional, the shape of `Y`, every entry finite and > 0) is
   one ABSOLUTE sigma per row and output axis: it replaces `noise`'s
-  broadcast, so a point measured more precisely counts for more.
+  broadcast, so a point measured more precisely counts for more. As
+  with `noise`, GPyTorch raises a variance below 1e-6 of the output's
+  variance to that floor, with a warning: sigmas below about 1/1000 of
+  the output's spread all weigh the same.
   `fit` fits the GP hyperparameters from 5 starts (botorch's
   `pick_best_of_all_attempts`): the default start, then 4 drawn from the
   hyperparameter priors; the best MAP objective wins. The draws use a
@@ -202,11 +205,13 @@ and `constrained` (a `Constraint` is attached -- meaningful only under
 If your adapter also defines `suggest(name, q, picker, round_idx,
 pending)`, the suggest tool delegates to it instead of the generic
 stateless `ask` -- use this when MCP picks must match your production
-loop's vocabulary, history policy, and seed derivation exactly. If it
-defines `sigmas(name)`, returning one sigma per row and output axis for
-the rows `history(name)` returns (or None), every fit the server makes
-(behind `predict`, `refit` and the generic `suggest`) uses them as
-`Ysigma`. The returned server runs any transport the `mcp` SDK supports:
+loop's vocabulary, history policy, and seed derivation exactly.
+`history(name)` may return a fourth item, one sigma per row and output
+axis (or None): every fit the server makes (behind `predict`, `refit`
+and the generic `suggest`) uses it as `Ysigma`. The server reuses a
+fitted model while the row count is unchanged, so call `refit` after
+changing a row or its sigma in place. The returned server runs any
+transport the `mcp` SDK supports:
 `server.run("stdio")` or `server.run("streamable-http")` for a visible
 process with a URL.
 
