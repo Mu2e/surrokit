@@ -61,23 +61,20 @@ def fit(problem: Problem, X, Y, Ysigma=None):
     if problem.noise is not None and len(problem.noise) != Yt.shape[1]:
         raise ValueError(f"noise has {len(problem.noise)} sigmas but Y has "
                          f"{Yt.shape[1]} output axes")
-    St = None if Ysigma is None else _check_ysigma(Ysigma, Yt)
+    St = None
+    if Ysigma is not None:
+        St = to_f64(Ysigma)
+        if St.shape != Yt.shape:
+            raise ValueError(f"Ysigma has shape {tuple(St.shape)} but Y has "
+                             f"{tuple(Yt.shape)}: one sigma per row and axis")
+        bad = ~(torch.isfinite(St) & (St > 0))
+        if bad.any():
+            raise ValueError("Ysigma must be finite and > 0 everywhere; (row, "
+                             f"axis) {torch.nonzero(bad)[:5].tolist()} are not")
     if Xt.shape[0] < 2:
         raise NotEnoughData(f"{Xt.shape[0]} history rows; need >= 2 to fit")
     return _fit_model(Xt, Yt, bounds_tensor(problem), problem.noise,
                       problem.features, Ysigma=St)
-
-
-def _check_ysigma(Ysigma, Yt: torch.Tensor) -> torch.Tensor:
-    St = to_f64(Ysigma)
-    if St.shape != Yt.shape:
-        raise ValueError(f"Ysigma has shape {tuple(St.shape)} but Y has "
-                         f"{tuple(Yt.shape)}: one sigma per row and axis")
-    if not (torch.isfinite(St).all() and (St > 0).all()):
-        bad = [tuple(i) for i in torch.nonzero(~(torch.isfinite(St) & (St > 0))).tolist()]
-        raise ValueError(f"Ysigma must be finite and > 0 everywhere; "
-                         f"(row, axis) {bad[:5]} are not")
-    return St
 
 
 # Knob-box sample that fixes the feature scaling: a property of the
@@ -148,10 +145,10 @@ def _fit_model(X, Y, bounds, noise, features=None, Ysigma=None):
     """Fit a SingleTaskGP (input Normalize + outcome Standardize).
 
     noise (ABSOLUTE per-output sigma) squares into train_Yvar -> a
-    fixed-noise likelihood; Ysigma (ABSOLUTE, one per row and output)
-    replaces it row by row when given. Left free, MLL routinely over-fits noise on
+    fixed-noise likelihood. Left free, MLL routinely over-fits noise on
     small replicated datasets and erases real optima; clients with
-    replicate-measured noise should always pin it.
+    replicate-measured noise should always pin it. Ysigma (ABSOLUTE,
+    one per row and output) replaces noise row by row when given.
 
     Hyperparameters are fit from FIT_STARTS starts; the best wins.
     """
@@ -163,7 +160,7 @@ def _fit_model(X, Y, bounds, noise, features=None, Ysigma=None):
     m = Y.shape[-1]
     train_Yvar = None
     if Ysigma is not None:
-        train_Yvar = Ysigma.to(dtype=Y.dtype, device=Y.device) ** 2
+        train_Yvar = Ysigma ** 2
     elif noise is not None:
         # Broadcast sigma^2 across rows: noise is a property of the
         # client's measurement budget, not the point.
@@ -188,12 +185,10 @@ def _fit_model(X, Y, bounds, noise, features=None, Ysigma=None):
     noise_t = model.likelihood.noise.detach()
     stdvs = model.outcome_transform.stdvs.detach().reshape(-1)
     if Ysigma is not None:
-        # per row: min / median / max raw sigma of each output
-        per_row = noise_t.reshape(m, -1).sqrt() * stdvs.reshape(-1, 1)
         log.info("GP noise sigma per output [PER ROW (Ysigma)]: "
                  "min/median/max raw=%s", [
-                     f"{r.min():.3e}/{r.median():.3e}/{r.max():.3e}"
-                     for r in per_row])
+                     f"{c.min():.3e}/{c.median():.3e}/{c.max():.3e}"
+                     for c in Ysigma.T])
     else:
         noise_std = (noise_t.reshape(-1) if noise_t.numel() == m
                      else noise_t.reshape(m, -1)[:, 0]).sqrt()
