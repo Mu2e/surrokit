@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import random
 
 import torch
 
@@ -267,11 +268,12 @@ def _hybrid(model, X, Y, bounds, q: int, seed: int, pending=None,
 
     q == 1 (a loop that asks one point per launch): the split would
     round to the same picker every time, so the one pick is qnehvi with
-    probability hv_frac, else qnparego -- one draw from a Generator
-    seeded with `seed`, off torch's global stream."""
+    probability hv_frac, else qnparego. The draw is a function of `seed`
+    alone, from its own stream: on torch's stream it would be the number
+    qnparego draws its objective weights from, tying them to the choice.
+    """
     if q == 1:
-        u = float(torch.rand(1, generator=torch.Generator().manual_seed(seed),
-                             dtype=torch.float64))
+        u = random.Random(f"surrokit-hybrid-{seed}").random()
         q_hv = int(u < hv_frac)
         log.info("hybrid q=1: draw %.4f vs hv_frac %.3g -> %s", u, hv_frac,
                  "qnehvi" if q_hv else "qnparego")

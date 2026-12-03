@@ -160,16 +160,31 @@ class TestHybridSinglePick(unittest.TestCase):
         self._choices(0.6)
         self.assertTrue(torch.equal(torch.get_rng_state(), before))
 
+    def test_parego_weights_do_not_follow_the_choice(self):
+        # qnparego draws its objective weights first thing after
+        # torch.manual_seed(seed). A chooser on that same draw would run
+        # qnparego only with a weight >= hv_frac on objective 0.
+        from botorch.utils.sampling import sample_simplex
+        w0 = []
+        for seed, name in zip(self.SEEDS, self._choices(0.6)):
+            if name == "qnparego":
+                torch.manual_seed(seed)
+                w0.append(float(sample_simplex(d=2, dtype=torch.float64)[0, 0]))
+        self.assertLess(min(w0), 0.3)
+        self.assertGreater(max(w0), 0.7)
+
     def test_end_to_end_matches_the_chosen_picker(self):
-        # Seed 42 draws 0.058 (< 0.6: qnehvi), seed 43 draws 0.632
-        # (qnparego); a q=1 hybrid pick IS that picker's pick.
+        # a q=1 hybrid pick IS the chosen picker's pick
         X, Y = history(10)
-        for seed, picker in ((42, "qnehvi"), (43, "qnparego")):
+        chosen = dict(zip(self.SEEDS, self._choices(0.6)))
+        seeds = [next(s for s in self.SEEDS if chosen[s] == name)
+                 for name in ("qnehvi", "qnparego")]
+        for seed in seeds:
             with self.subTest(seed=seed):
                 a = ask(PROB, X, Y, q=1, picker="hybrid", seed=seed)
                 b = ask(PROB, X, Y, q=1, picker="hybrid", seed=seed)
                 self.assertEqual(a, b)
-                self.assertEqual(a, ask(PROB, X, Y, q=1, picker=picker,
+                self.assertEqual(a, ask(PROB, X, Y, q=1, picker=chosen[seed],
                                         seed=seed))
 
 
