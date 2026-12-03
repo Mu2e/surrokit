@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import random
 
 import torch
 
@@ -20,8 +21,9 @@ log = logging.getLogger("surrokit")
 PICKER_CHOICES = ("qnehvi", "qlnei", "qnparego", "hybrid", "constrained_max")
 
 # Acquisition-optimization budget -- ONE tuning point for every picker.
-ACQ_NUM_RESTARTS = 16
-ACQ_RAW_SAMPLES = 512
+# Restarts and raw samples are Ax 1.x's optimize_acqf defaults (20 / 1024).
+ACQ_NUM_RESTARTS = 20
+ACQ_RAW_SAMPLES = 1024
 ACQ_OPTIONS = {"batch_limit": 5, "maxiter": 200}
 
 # Defaults shared by ask(), its helpers and the MCP scaffold's stateless
@@ -262,8 +264,21 @@ def _qnparego(model, X, Y, bounds, q: int, seed: int, pending=None):
 def _hybrid(model, X, Y, bounds, q: int, seed: int, pending=None,
             hv_frac: float = DEFAULT_HV_FRAC):
     """One batch = hv_frac qnehvi + rest qnparego; parego conditions on
-    the qnehvi picks via pending so the halves don't collide."""
-    q_hv = min(q, max(0, round(hv_frac * q)))
+    the qnehvi picks via pending so the halves don't collide.
+
+    q == 1 (a loop that asks one point per launch): the split would
+    round to the same picker every time, so the one pick is qnehvi with
+    probability hv_frac, else qnparego. The draw is a function of `seed`
+    alone, from its own stream: on torch's stream it would be the number
+    qnparego draws its objective weights from, tying them to the choice.
+    """
+    if q == 1:
+        u = random.Random(f"surrokit-hybrid-{seed}").random()
+        q_hv = int(u < hv_frac)
+        log.info("hybrid q=1: draw %.4f vs hv_frac %.3g -> %s", u, hv_frac,
+                 "qnehvi" if q_hv else "qnparego")
+    else:
+        q_hv = min(q, max(0, round(hv_frac * q)))
     q_pe = q - q_hv
     if q_hv == 0:
         return _qnparego(model, X, Y, bounds, q=q, seed=seed,

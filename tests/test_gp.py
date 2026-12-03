@@ -1,9 +1,14 @@
 import unittest
+from unittest import mock
 
 import torch
 
 from surrokit import Constraint, NotEnoughData, Problem, fit, predict
+from surrokit import gp
 from tests.common import PROB, history
+from tests.test_features import problem as feature_problem
+from tests.test_features import product
+from tests.test_features import rows as feature_rows
 
 
 class TestFit(unittest.TestCase):
@@ -82,3 +87,43 @@ class TestNoiseLengthValidation(unittest.TestCase):
                 fit(prob, X, Y)
 
 
+def _loss(model):
+    """MAP objective of a fitted model, as botorch's fit evaluates it."""
+    from botorch.optim.closures import get_loss_closure
+    from gpytorch.mlls import ExactMarginalLogLikelihood
+    mll = ExactMarginalLogLikelihood(model.likelihood, model).train()
+    with torch.no_grad():
+        loss = float(get_loss_closure(mll)().sum())
+    mll.eval()
+    return loss
+
+
+class TestMultiStartFit(unittest.TestCase):
+    def test_deterministic_and_off_the_global_rng(self):
+        X, Y = history(10)
+        torch.manual_seed(1)
+        before = torch.get_rng_state()
+        a = fit(PROB, X, Y).state_dict()
+        self.assertTrue(torch.equal(torch.get_rng_state(), before))
+        torch.manual_seed(12345)
+        b = fit(PROB, X, Y).state_dict()
+        for k in a:
+            self.assertTrue(torch.equal(a[k], b[k]), k)
+
+    def test_escapes_a_worse_default_optimum(self):
+        # On this fixture the default start settles ~0.09 (per data
+        # point) above the optimum a prior-drawn start finds.
+        X, Y = feature_rows(12, seed=0)
+        with mock.patch.object(gp, "FIT_STARTS", 1):
+            single = _loss(fit(feature_problem(), X, Y))
+        multi = _loss(fit(feature_problem(), X, Y))
+        self.assertLess(multi, single - 0.05)
+
+    def test_fit_logs_lengthscales(self):
+        X, Y = feature_rows(12, seed=0)
+        with self.assertLogs("surrokit", level="INFO") as cm:
+            fit(feature_problem(product), X, Y)
+        line = [m for m in cm.output if "GP lengthscales" in m]
+        self.assertEqual(len(line), 1, cm.output)
+        for token in ("out0 x0=", "out1 x0=", "x3=", "f0="):  # 4 knobs + 1 feature
+            self.assertIn(token, line[0])

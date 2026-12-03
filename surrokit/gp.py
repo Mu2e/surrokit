@@ -20,6 +20,15 @@ log = logging.getLogger("surrokit")
 
 DEVICE = torch.device("cpu")
 
+# Multi-start hyperparameter fit. The default start (the prior mode) can
+# land in a local optimum of the marginal likelihood: a GP confidently
+# wrong about a region the loop then never samples again. botorch fits
+# from FIT_STARTS starts (the default, then draws from the hyperparameter
+# priors) and keeps the best. FIT_SEED seeds those draws in a forked RNG,
+# so fit is deterministic and never touches the caller's torch stream.
+FIT_STARTS = 5
+FIT_SEED = 0
+
 
 def to_f64(a) -> torch.Tensor:
     return torch.as_tensor(a, dtype=torch.float64, device=DEVICE)
@@ -125,6 +134,8 @@ def _fit_model(X, Y, bounds, noise, features=None):
     fixed-noise likelihood. Left free, MLL routinely over-fits noise on
     small replicated datasets and erases real optima; clients with
     replicate-measured noise should always pin it.
+
+    Hyperparameters are fit from FIT_STARTS starts; the best wins.
     """
     from botorch.fit import fit_gpytorch_mll
     from botorch.models import SingleTaskGP
@@ -148,7 +159,10 @@ def _fit_model(X, Y, bounds, noise, features=None):
         outcome_transform=Standardize(m=m),
     )
     mll = ExactMarginalLogLikelihood(model.likelihood, model)
-    fit_gpytorch_mll(mll)
+    with torch.random.fork_rng():
+        torch.manual_seed(FIT_SEED)
+        fit_gpytorch_mll(mll, max_attempts=FIT_STARTS,
+                         pick_best_of_all_attempts=True)
     # Noise audit: likelihood noise is standardized (x stdvs = raw);
     # fixed-noise carries (m, n) -- collapse to per-output.
     noise_t = model.likelihood.noise.detach()
@@ -159,6 +173,16 @@ def _fit_model(X, Y, bounds, noise, features=None):
     src = "FIXED (problem.noise)" if train_Yvar is not None else "MLL-fitted"
     log.info("GP noise sigma per output [%s]: raw=%s standardized=%s",
              src, raw, [f"{v:.3f}" for v in noise_std.tolist()])
+    # Lengthscale audit, in normalized input units (the knob box is
+    # [0, 1] per knob). Knobs x0.., then features f0.. (no names).
+    ls = model.covar_module.lengthscale.detach().reshape(m, -1).tolist()
+    d = bounds.shape[-1]
+    names = ([f"x{i}" for i in range(d)]
+             + [f"f{j}" for j in range(len(ls[0]) - d)])
+    log.info("GP lengthscales per output (normalized inputs): %s",
+             "; ".join(f"out{i} " + " ".join(
+                 f"{n}={v:.3g}" for n, v in zip(names, row))
+                 for i, row in enumerate(ls)))
     return model
 
 
