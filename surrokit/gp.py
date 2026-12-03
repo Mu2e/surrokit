@@ -40,9 +40,13 @@ def bounds_tensor(problem: Problem) -> torch.Tensor:
     return torch.stack([lo, hi], dim=0)
 
 
-def fit(problem: Problem, X, Y):
+def fit(problem: Problem, X, Y, Ysigma=None):
     """Fit a SingleTaskGP on (X, Y). Validates shapes against the Problem;
-    raises NotEnoughData below 2 rows, ValueError on any mismatch."""
+    raises NotEnoughData below 2 rows, ValueError on any mismatch.
+
+    Ysigma, when given, is one ABSOLUTE sigma per row and output axis
+    (shape of Y, every entry finite and > 0); it replaces problem.noise's
+    broadcast, so a point measured more precisely counts for more."""
     Xt, Yt = to_f64(X), to_f64(Y)
     if Xt.ndim != 2 or Yt.ndim != 2:
         raise ValueError(f"X and Y must be 2D, got {Xt.ndim}D / {Yt.ndim}D")
@@ -54,13 +58,26 @@ def fit(problem: Problem, X, Y):
     if problem.constraint is not None and problem.constraint.axis >= Yt.shape[1]:
         raise ValueError(f"constraint.axis {problem.constraint.axis} out of "
                          f"range for {Yt.shape[1]} output axes")
-    if problem.noise is not None and len(problem.noise) != Yt.shape[1]:
+    if (Ysigma is None and problem.noise is not None
+            and len(problem.noise) != Yt.shape[1]):   # unused under Ysigma
         raise ValueError(f"noise has {len(problem.noise)} sigmas but Y has "
                          f"{Yt.shape[1]} output axes")
+    St = None
+    if Ysigma is not None:
+        St = to_f64(Ysigma)
+        if St.shape != Yt.shape:
+            raise ValueError(f"Ysigma has shape {tuple(St.shape)} but Y has "
+                             f"{tuple(Yt.shape)}: one sigma per row and axis")
+        var = St ** 2    # what the fit uses: 1e155 squares to inf
+        bad = ~((St > 0) & torch.isfinite(var) & (var > 0))
+        if bad.any():
+            raise ValueError("Ysigma must be finite and > 0 everywhere, and "
+                             "so must its square; (row, axis) "
+                             f"{torch.nonzero(bad)[:5].tolist()} are not")
     if Xt.shape[0] < 2:
         raise NotEnoughData(f"{Xt.shape[0]} history rows; need >= 2 to fit")
     return _fit_model(Xt, Yt, bounds_tensor(problem), problem.noise,
-                      problem.features)
+                      problem.features, Ysigma=St)
 
 
 # Knob-box sample that fixes the feature scaling: a property of the
@@ -127,13 +144,14 @@ def _input_transform(bounds, features):
         normalize=Normalize(d=full.shape[-1], bounds=full))
 
 
-def _fit_model(X, Y, bounds, noise, features=None):
+def _fit_model(X, Y, bounds, noise, features=None, Ysigma=None):
     """Fit a SingleTaskGP (input Normalize + outcome Standardize).
 
     noise (ABSOLUTE per-output sigma) squares into train_Yvar -> a
     fixed-noise likelihood. Left free, MLL routinely over-fits noise on
     small replicated datasets and erases real optima; clients with
-    replicate-measured noise should always pin it.
+    replicate-measured noise should always pin it. Ysigma (ABSOLUTE,
+    one per row and output) replaces noise row by row when given.
 
     Hyperparameters are fit from FIT_STARTS starts; the best wins.
     """
@@ -144,7 +162,9 @@ def _fit_model(X, Y, bounds, noise, features=None):
 
     m = Y.shape[-1]
     train_Yvar = None
-    if noise is not None:
+    if Ysigma is not None:
+        train_Yvar = Ysigma ** 2
+    elif noise is not None:
         # Broadcast sigma^2 across rows: noise is a property of the
         # client's measurement budget, not the point.
         sig = torch.tensor([float(v) for v in noise],
@@ -166,13 +186,20 @@ def _fit_model(X, Y, bounds, noise, features=None):
     # Noise audit: likelihood noise is standardized (x stdvs = raw);
     # fixed-noise carries (m, n) -- collapse to per-output.
     noise_t = model.likelihood.noise.detach()
-    noise_std = (noise_t.reshape(-1) if noise_t.numel() == m
-                 else noise_t.reshape(m, -1)[:, 0]).sqrt()
     stdvs = model.outcome_transform.stdvs.detach().reshape(-1)
-    raw = [f"{v:.3e}" for v in (noise_std * stdvs).tolist()]
-    src = "FIXED (problem.noise)" if train_Yvar is not None else "MLL-fitted"
-    log.info("GP noise sigma per output [%s]: raw=%s standardized=%s",
-             src, raw, [f"{v:.3f}" for v in noise_std.tolist()])
+    if Ysigma is not None:
+        log.info("GP noise sigma per output [PER ROW (Ysigma)]: "
+                 "min/median/max raw=%s", [
+                     f"{c.min():.3e}/{c.median():.3e}/{c.max():.3e}"
+                     for c in Ysigma.T])
+    else:
+        noise_std = (noise_t.reshape(-1) if noise_t.numel() == m
+                     else noise_t.reshape(m, -1)[:, 0]).sqrt()
+        raw = [f"{v:.3e}" for v in (noise_std * stdvs).tolist()]
+        src = ("FIXED (problem.noise)" if train_Yvar is not None
+               else "MLL-fitted")
+        log.info("GP noise sigma per output [%s]: raw=%s standardized=%s",
+                 src, raw, [f"{v:.3f}" for v in noise_std.tolist()])
     # Lengthscale audit, in normalized input units (the knob box is
     # [0, 1] per knob). Knobs x0.., then features f0.. (no names).
     ls = model.covar_module.lengthscale.detach().reshape(m, -1).tolist()

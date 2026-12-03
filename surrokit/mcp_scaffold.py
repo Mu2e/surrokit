@@ -35,9 +35,15 @@ class Adapter(Protocol):
     if it does, the server's suggest tool delegates to it -- the
     adapter's own pick path, vocabulary, and seed derivation replace the
     generic stateless ask() (use this when picks must match what the
-    client's production loop would submit)."""
+    client's production loop would submit).
+
+    history() returns (X, Y, meta) and MAY add a fourth item: one
+    ABSOLUTE sigma per row and output axis (fit's Ysigma), or None. They
+    come with the rows, in one read, so they cannot pair with other
+    rows; every fit the server makes uses them. The fit cache goes by
+    row count: after changing a row or its sigma in place, call refit."""
     def problems(self) -> dict[str, Problem]: ...
-    def history(self, name: str) -> tuple[list, list, dict]: ...
+    def history(self, name: str) -> tuple: ...
 
 
 def make_server(adapter: Adapter, name: str = "surrokit",
@@ -53,21 +59,25 @@ def make_server(adapter: Adapter, name: str = "surrokit",
     # hatch when a client rewrites history in place.
     cache: dict[str, tuple[object, int]] = {}
 
-    def _resolve(pname: str) -> tuple[Problem, list, list, dict]:
+    def _problem(pname: str) -> Problem:
         problems = adapter.problems()
         if pname not in problems:
             raise ValueError(f"unknown problem {pname!r}; choose from "
                              f"{sorted(problems)}")
-        X, Y, meta = adapter.history(pname)
-        return problems[pname], X, Y, meta
+        return problems[pname]
+
+    def _resolve(pname: str) -> tuple[Problem, list, list, dict, Any]:
+        problem = _problem(pname)
+        X, Y, meta, *sigma = adapter.history(pname)
+        return problem, X, Y, meta, (sigma[0] if sigma else None)
 
     def _fitted(pname: str, refresh: bool = False):
-        problem, X, Y, meta = _resolve(pname)
+        problem, X, Y, meta, sigma = _resolve(pname)
         n = len(X)
         c = cache.get(pname)
         if c is not None and c[1] == n and not refresh:
             return c[0], n, meta
-        model = fit(problem, X, Y)
+        model = fit(problem, X, Y, Ysigma=sigma)
         cache[pname] = (model, n)
         return model, n, meta
 
@@ -77,7 +87,7 @@ def make_server(adapter: Adapter, name: str = "surrokit",
         history row counts."""
         out: dict[str, Any] = {}
         for pname, prob in sorted(adapter.problems().items()):
-            X, Y, _ = adapter.history(pname)
+            X, Y, *_ = adapter.history(pname)
             out[pname] = {
                 "dims": prob.dim,
                 "bounds_lo": list(prob.bounds_lo),
@@ -107,7 +117,8 @@ def make_server(adapter: Adapter, name: str = "surrokit",
             derivation all match the client's optimization loop, so these
             picks are what a real round would submit. picker=None uses
             the adapter's default. pending: x-rows already in flight."""
-            _resolve(problem)  # uniform unknown-problem error
+            # the name only: the adapter's pick path reads its own history
+            _problem(problem)
             return adapter.suggest(problem, q=q, picker=picker,
                                    round_idx=round_idx, pending=pending)
     else:
@@ -120,15 +131,15 @@ def make_server(adapter: Adapter, name: str = "surrokit",
             """Propose q new points (stateless ask over the current
             history). pending: x-rows already in flight, to steer picks
             away from."""
-            prob, X, Y, _ = _resolve(problem)
+            prob, X, Y, _, sigma = _resolve(problem)
             return ask(prob, X, Y, q=q, picker=picker, seed=seed,
                        pending=pending, min_spacing=min_spacing,
-                       hv_frac=hv_frac)
+                       hv_frac=hv_frac, Ysigma=sigma)
 
     @server.tool(structured_output=True)
     def stats(problem: str) -> dict[str, Any]:
         """History row count plus whatever metadata the adapter serves."""
-        _, X, _, meta = _resolve(problem)
+        _, X, _, meta, _ = _resolve(problem)
         out: dict[str, Any] = {"problem": problem, "n_rows": len(X)}
         out.update(meta)
         return out

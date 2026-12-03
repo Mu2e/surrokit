@@ -220,3 +220,25 @@ class TestSamplingHelpers(unittest.TestCase):
                        int_dims=(1,))
         cands = torch.tensor([[0.5, 5.7], [0.5, 0.7]], dtype=torch.float64)
         self.assertEqual(emit_picks(cands, prob), [[0.5, 5], [0.5, 1]])
+
+
+class TestAskRowSigma(unittest.TestCase):
+    def test_ask_passes_ysigma_and_broadcast_matches_none(self):
+        X, Y = history(10)
+        a = ask(PROB, X, Y, q=2, picker="qnehvi", seed=3)
+        b = ask(PROB, X, Y, q=2, picker="qnehvi", seed=3,
+                Ysigma=[[0.01, 0.01]] * 10)
+        self.assertEqual(a, b)
+        with self.assertRaisesRegex(ValueError, "Ysigma"):
+            ask(PROB, X, Y, q=2, picker="qnehvi", seed=3,
+                Ysigma=[[0.01, 0.01]] * 9)
+
+    def test_batch_pick_with_pending_runs_under_ysigma(self):
+        # pending points need no observation noise: the pickers sample the
+        # joint posterior, they build no fantasy model
+        X, Y = history(10)
+        sig = [[0.01 * (1 + i % 3), 0.01] for i in range(10)]
+        for picker in ("qnehvi", "qlnei", "hybrid"):
+            picks = ask(PROB, X, Y, q=3, picker=picker, seed=5,
+                        pending=[[0.5, 5.0]], Ysigma=sig)
+            self.assertEqual(len(picks), 3, picker)
