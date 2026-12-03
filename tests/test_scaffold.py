@@ -108,6 +108,18 @@ class TestScaffoldSuggestHook(unittest.TestCase):
             asyncio.run(self.server.call_tool("suggest", {"problem": "nope"}))
         self.assertIn("unknown problem", str(cm.exception))
 
+    def test_delegating_reads_no_history(self):
+        # the adapter's suggest loads what it fits; a history the server
+        # cannot read (say, a bad error on an axis that pick ignores)
+        # must not stop it
+        def unreadable(name):
+            raise ValueError("history is not readable")
+        self.adapter.history = unreadable
+        result = asyncio.run(self.server.call_tool(
+            "suggest", {"problem": "toy", "q": 1})).structured_content
+        picks = result["result"] if isinstance(result, dict) else result
+        self.assertEqual(picks, [[0.5, 5]])
+
     def test_schema_has_round_idx_not_seed(self):
         tools = asyncio.run(self.server.list_tools())
         sg = next(t for t in tools if t.name == "suggest")

@@ -59,13 +59,17 @@ def make_server(adapter: Adapter, name: str = "surrokit",
     # hatch when a client rewrites history in place.
     cache: dict[str, tuple[object, int]] = {}
 
-    def _resolve(pname: str) -> tuple[Problem, list, list, dict, Any]:
+    def _problem(pname: str) -> Problem:
         problems = adapter.problems()
         if pname not in problems:
             raise ValueError(f"unknown problem {pname!r}; choose from "
                              f"{sorted(problems)}")
+        return problems[pname]
+
+    def _resolve(pname: str) -> tuple[Problem, list, list, dict, Any]:
+        problem = _problem(pname)
         X, Y, meta, *sigma = adapter.history(pname)
-        return problems[pname], X, Y, meta, (sigma[0] if sigma else None)
+        return problem, X, Y, meta, (sigma[0] if sigma else None)
 
     def _fitted(pname: str, refresh: bool = False):
         problem, X, Y, meta, sigma = _resolve(pname)
@@ -113,7 +117,8 @@ def make_server(adapter: Adapter, name: str = "surrokit",
             derivation all match the client's optimization loop, so these
             picks are what a real round would submit. picker=None uses
             the adapter's default. pending: x-rows already in flight."""
-            _resolve(problem)  # uniform unknown-problem error
+            # the name only: the adapter's pick path reads its own history
+            _problem(problem)
             return adapter.suggest(problem, q=q, picker=picker,
                                    round_idx=round_idx, pending=pending)
     else:

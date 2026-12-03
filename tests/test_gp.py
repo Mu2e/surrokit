@@ -164,6 +164,15 @@ class TestRowSigma(unittest.TestCase):
         truth = Y[3][0] - 1.0
         self.assertLess(abs(m_noisy[0][0] - truth), abs(m_flat[0][0] - truth))
 
+    def test_ysigma_needs_no_matching_problem_noise(self):
+        # problem.noise is unused under Ysigma: a two-output Problem can
+        # fit one output with its own sigmas, and not without them
+        X, Y = history(8)
+        Y1 = [[r[0]] for r in Y]
+        fit(PROB, X, Y1, Ysigma=[[0.01]] * 8)
+        with self.assertRaisesRegex(ValueError, "noise has 2 sigmas"):
+            fit(PROB, X, Y1)
+
     def test_bad_ysigma_raises(self):
         X, Y = history(6)
         ok = [[0.01, 0.01]] * 5

@@ -58,7 +58,8 @@ def fit(problem: Problem, X, Y, Ysigma=None):
     if problem.constraint is not None and problem.constraint.axis >= Yt.shape[1]:
         raise ValueError(f"constraint.axis {problem.constraint.axis} out of "
                          f"range for {Yt.shape[1]} output axes")
-    if problem.noise is not None and len(problem.noise) != Yt.shape[1]:
+    if (Ysigma is None and problem.noise is not None
+            and len(problem.noise) != Yt.shape[1]):   # unused under Ysigma
         raise ValueError(f"noise has {len(problem.noise)} sigmas but Y has "
                          f"{Yt.shape[1]} output axes")
     St = None
